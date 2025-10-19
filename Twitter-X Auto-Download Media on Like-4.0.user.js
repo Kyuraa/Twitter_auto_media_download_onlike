@@ -9,12 +9,10 @@
 // @grant        GM_download
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
-// @grant        unsafeWindow
 // @connect      pbs.twimg.com
 // @connect      video.twimg.com
 // @connect      twitter-video-download.com
 // @connect      twimg.com
-// @connect      unpkg.com
 // @connect      *
 // ==/UserScript==
 
@@ -23,115 +21,6 @@
 
     const downloadedPosts = new Set();
     const apiEndpoint = "https://twitter-video-download.com/en/tweet/";
-    let ffmpegLoaded = false;
-    let ffmpeg = null;
-
-    // Load FFmpeg.js using GM_xmlhttpRequest
-    async function loadFFmpeg() {
-        if (ffmpegLoaded) return true;
-
-        try {
-            console.log('Loading FFmpeg.js for GIF conversion...');
-
-            // Load FFmpeg via GM_xmlhttpRequest to bypass CORS
-            await new Promise((resolve, reject) => {
-                GM.xmlHttpRequest({
-                    method: 'GET',
-                    url: 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js',
-                    onload: function(response) {
-                        try {
-                            // Execute the script in unsafeWindow context
-                            const script = document.createElement('script');
-                            script.textContent = response.responseText;
-                            document.head.appendChild(script);
-                            resolve();
-                        } catch (e) {
-                            reject(e);
-                        }
-                    },
-                    onerror: reject
-                });
-            });
-
-            // Wait for FFmpeg to be available
-            await new Promise((resolve, reject) => {
-                let attempts = 0;
-                const checkFFmpeg = setInterval(() => {
-                    attempts++;
-                    if (unsafeWindow.FFmpeg) {
-                        clearInterval(checkFFmpeg);
-                        resolve();
-                    } else if (attempts > 50) { // 5 seconds timeout
-                        clearInterval(checkFFmpeg);
-                        reject(new Error('FFmpeg timeout'));
-                    }
-                }, 100);
-            });
-
-            // Create FFmpeg instance
-            const { createFFmpeg } = unsafeWindow.FFmpeg;
-            ffmpeg = createFFmpeg({
-                log: true,
-                corePath: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.11.0/dist/ffmpeg-core.js'
-            });
-
-            await ffmpeg.load();
-
-            ffmpegLoaded = true;
-            console.log('✓ FFmpeg.js loaded successfully!');
-            return true;
-        } catch (error) {
-            console.error('✗ Failed to load FFmpeg.js:', error);
-            console.log('GIF conversion will be disabled. Files will download as MP4.');
-            return false;
-        }
-    }
-
-    // Convert MP4 to GIF
-    async function convertMP4toGIF(mp4Blob, filename) {
-        try {
-            console.log(`Converting ${filename} to GIF...`);
-
-            if (!ffmpegLoaded) {
-                const loaded = await loadFFmpeg();
-                if (!loaded) {
-                    console.error('FFmpeg not loaded, downloading as MP4 instead');
-                    return mp4Blob;
-                }
-            }
-
-            // Read the MP4 blob as ArrayBuffer
-            const arrayBuffer = await mp4Blob.arrayBuffer();
-            const uint8Array = new Uint8Array(arrayBuffer);
-
-            // Write input file to FFmpeg's virtual file system
-            ffmpeg.FS('writeFile', 'input.mp4', uint8Array);
-
-            // Convert to GIF with original quality/size
-            // Using paletteuse for better color quality
-            await ffmpeg.run(
-                '-i', 'input.mp4',
-                '-vf', 'split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
-                '-loop', '0',
-                'output.gif'
-            );
-
-            // Read the output GIF
-            const data = ffmpeg.FS('readFile', 'output.gif');
-            const gifBlob = new Blob([data.buffer], { type: 'image/gif' });
-
-            // Clean up
-            ffmpeg.FS('unlink', 'input.mp4');
-            ffmpeg.FS('unlink', 'output.gif');
-
-            console.log(`✓ Converted to GIF! Size: ${(gifBlob.size / 1024 / 1024).toFixed(2)} MB`);
-            return gifBlob;
-        } catch (error) {
-            console.error('✗ GIF conversion failed:', error);
-            console.log('Falling back to MP4 download');
-            return mp4Blob;
-        }
-    }
 
     // Function to get video URLs from external API
     async function getVideoUrlsFromTweetId(tweetId) {
@@ -214,29 +103,21 @@
     }
 
     // Function to download file
-    function downloadFile(url, filename, convertToGif = false) {
+    function downloadFile(url, filename) {
         console.log('Downloading:', filename);
-
+        
         GM.xmlHttpRequest({
             method: 'GET',
             url: url,
             responseType: 'blob',
-            onload: async function(response) {
-                let blob = response.response;
-                let finalFilename = filename;
-
-                // Convert to GIF if requested
-                if (convertToGif && filename.endsWith('.mp4')) {
-                    blob = await convertMP4toGIF(blob, filename);
-                    finalFilename = filename.replace('.mp4', '.gif');
-                }
-
+            onload: function(response) {
+                const blob = response.response;
                 const link = document.createElement('a');
                 link.href = URL.createObjectURL(blob);
-                link.setAttribute('download', finalFilename);
+                link.setAttribute('download', filename);
                 link.click();
                 URL.revokeObjectURL(link.href);
-                console.log(`✓ Downloaded: ${finalFilename} (${(blob.size / 1024 / 1024).toFixed(2)} MB)`);
+                console.log(`✓ Downloaded: ${filename} (${(blob.size / 1024 / 1024).toFixed(2)} MB)`);
             },
             onerror: function(error) {
                 console.error(`✗ Download failed: ${filename}`, error);
@@ -277,7 +158,7 @@
                 return match[1];
             }
         }
-
+        
         const userElement = article.querySelector('[data-testid="User-Name"]');
         if (userElement) {
             const link = userElement.querySelector('a');
@@ -288,7 +169,7 @@
                 }
             }
         }
-
+        
         return 'unknown';
     }
 
@@ -296,39 +177,13 @@
     function isGifVideo(article) {
         const videoPlayerElement = article.querySelector('[data-testid="videoPlayer"]');
         if (!videoPlayerElement) return false;
-
+        
         const spanElement = videoPlayerElement.querySelector('div[dir="ltr"] > span');
         if (spanElement && spanElement.innerText === "GIF") {
             return true;
         }
-
+        
         return false;
-    }
-
-    // Function to get GIF URL directly from video element
-    function getGifUrl(article) {
-        const videoElement = article.querySelector('video');
-        if (!videoElement) return null;
-
-        // Check video src
-        if (videoElement.src && !videoElement.src.startsWith('blob:')) {
-            return videoElement.src;
-        }
-
-        // Check source elements
-        const sources = videoElement.querySelectorAll('source');
-        for (const source of sources) {
-            if (source.src && !source.src.startsWith('blob:')) {
-                return source.src;
-            }
-        }
-
-        // Check currentSrc
-        if (videoElement.currentSrc && !videoElement.currentSrc.startsWith('blob:')) {
-            return videoElement.currentSrc;
-        }
-
-        return null;
     }
 
     // Function to download media from a tweet
@@ -347,42 +202,36 @@
         if (images.length > 0) {
             images.forEach((img, index) => {
                 const originalUrl = getOriginalImageUrl(img.src);
-                const extension = originalUrl.includes('format=jpg') ? 'jpg' :
+                const extension = originalUrl.includes('format=jpg') ? 'jpg' : 
                                 originalUrl.includes('format=png') ? 'png' : 'jpg';
                 const filename = `twit_${username}_${tweetId}_img${index + 1}.${extension}`;
-
+                
                 downloadFile(originalUrl, filename);
             });
         }
 
         // Check if tweet has video
         const hasVideo = article.querySelector('video') !== null;
-
+        
         if (hasVideo) {
             const isGif = isGifVideo(article);
-
+            
             if (isGif) {
-                // GIF: Extract directly from video element and convert to actual GIF
-                console.log('GIF detected, extracting URL directly...');
-                const gifUrl = getGifUrl(article);
-
-                if (gifUrl) {
+                // GIF: Use API to get the URL
+                console.log('GIF detected, fetching URL from API...');
+                const videoData = await getVideoUrlsFromTweetId(tweetId);
+                
+                if (videoData && videoData.lq) {
                     const filename = `twit_${username}_${tweetId}_GIF.mp4`;
-                    console.log(`Downloading GIF: ${gifUrl}`);
-                    downloadFile(gifUrl, filename, true); // true = convert to GIF
+                    downloadFile(videoData.lq, filename);
                 } else {
-                    console.log('Could not extract GIF URL directly, trying API...');
-                    const videoData = await getVideoUrlsFromTweetId(tweetId);
-                    if (videoData && videoData.lq) {
-                        const filename = `twit_${username}_${tweetId}_GIF.mp4`;
-                        downloadFile(videoData.lq, filename, true); // true = convert to GIF
-                    }
+                    console.log('Could not fetch GIF URL from API');
                 }
             } else {
                 // Video: Use API for best quality
                 console.log('Video detected, fetching URL from API...');
                 const videoData = await getVideoUrlsFromTweetId(tweetId);
-
+                
                 if (videoData) {
                     // Download highest quality available
                     if (videoData.hq) {
@@ -415,11 +264,11 @@
     document.addEventListener('click', (e) => {
         const target = e.target;
         const likeButton = target.closest('[data-testid="like"]');
-
+        
         if (likeButton) {
             console.log('Like button clicked!');
             const article = findParentArticle(likeButton);
-
+            
             if (article) {
                 setTimeout(() => {
                     downloadTweetMedia(article);
